@@ -10,7 +10,7 @@ const IMG_BASE = 'https://tmdb.org';
 
 const manifest = {
   id: 'org.nuvio.tamil.updates',
-  version: '1.0.0',
+  version: '1.0.1',
   name: 'Tamil & Dubbed Hub',
   description: 'Separate rows for Tamil Movies, Series, Anime Movies, and Anime Series.',
   resources: ['catalog', 'meta'],
@@ -53,6 +53,9 @@ async function toMetaPreview(item, type) {
   };
 }
 
+// Health check route for UptimeRobot / Cron-job
+app.get('/ping', (req, res) => res.send('OK'));
+
 app.get('/manifest.json', (req, res) => res.json(manifest));
 
 app.get('/catalog/:type/:id/:extra?.json', async (req, res) => {
@@ -84,6 +87,7 @@ app.get('/catalog/:type/:id/:extra?.json', async (req, res) => {
     const metas = await Promise.all((data.results || []).map((item) => toMetaPreview(item, type)));
     res.json({ metas });
   } catch (err) {
+    console.error('Catalog error:', err.message);
     res.status(500).json({ metas: [] });
   }
 });
@@ -137,9 +141,10 @@ app.get('/meta/:type/:id.json', async (req, res) => {
     }
     res.json({ meta });
   } catch (err) {
+    console.error('Meta error:', err.message);
     res.status(500).json({ meta: null });
   }
 });
 
 const PORT = process.env.PORT || 7000;
-app.listen(PORT, () => console.log(`Running on port ${PORT}`));
+app.listen(PORT, '0.0.0.0', () => console.log(`Running on port ${PORT}`));
