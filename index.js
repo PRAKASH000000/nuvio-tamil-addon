@@ -18,14 +18,14 @@ const MDBLIST_URLS = {
 
 const manifest = {
   id: 'org.nuvio.tamil.updates',
-  version: '1.3.0',
+  version: '1.4.0',
   name: 'Tamil & Dubbed Hub',
-  description: 'Original Tamil & Tamil-dubbed Movies, Series, Anime Movies, and Anime Series.',
+  description: 'OTT-first Tamil & Tamil-dubbed Movies, Series, Anime Movies, and Anime Series.',
   resources: ['catalog', 'meta'],
   types: ['movie', 'series'],
   idPrefixes: ['tmdb:', 'tt'],
   catalogs: [
-    { type: 'movie', id: 'tamil_movies_latest', name: 'Tamil & Dubbed Movies', extra: [{ name: 'skip', isRequired: false }] },
+    { type: 'movie', id: 'tamil_movies_latest', name: 'Tamil & Dubbed Movies (OTT)', extra: [{ name: 'skip', isRequired: false }] },
     { type: 'series', id: 'tamil_series_latest', name: 'Tamil & Dubbed Series', extra: [{ name: 'skip', isRequired: false }] },
     { type: 'movie', id: 'tamil_anime_movies', name: 'Tamil Anime Movies', extra: [{ name: 'skip', isRequired: false }] },
     { type: 'series', id: 'tamil_anime_series', name: 'Tamil Anime Series', extra: [{ name: 'skip', isRequired: false }] }
@@ -103,7 +103,7 @@ app.get('/ping', (req, res) => res.send('OK'));
 app.get('/test', async (req, res) => {
   try {
     if (!TMDB_API_KEY) return res.status(400).json({ ok: false, error: 'TMDB_API_KEY is missing' });
-    const data = await fetchTMDB('/discover/movie', { with_original_language: 'ta', page: '1' });
+    const data = await fetchTMDB('/discover/movie', { with_original_language: 'ta', with_release_type: '4', page: '1' });
     res.json({ ok: true, count: (data.results || []).length, sample: data.results?.[0]?.title });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
@@ -122,18 +122,24 @@ async function handleCatalog(req, res) {
 
     if (id === 'tamil_movies_latest') {
       requests = [
+        // 1. Original Tamil Digital/OTT Releases (Type 4 = Digital)
         fetchTMDB('/discover/movie', {
-          sort_by: 'primary_release_date.desc',
-          'primary_release_date.lte': today,
+          sort_by: 'release_date.desc',
+          'release_date.lte': today,
+          with_release_type: '4',
+          region: 'IN',
           'vote_count.gte': '2',
           with_original_language: 'ta',
           without_genres: '16',
           page: page.toString()
         }),
+        // 2. Dubbed Movies on OTT in India sorted by newest Digital Release Date
         fetchTMDB('/discover/movie', {
-          sort_by: 'popularity.desc',
-          'primary_release_date.lte': today,
-          'vote_count.gte': '20',
+          sort_by: 'release_date.desc',
+          'release_date.lte': today,
+          with_release_type: '4',
+          region: 'IN',
+          'vote_count.gte': '15',
           with_original_language: 'en|hi|te|ml|kn|ko',
           with_watch_monetization_types: 'flatrate',
           watch_region: 'IN',
@@ -144,6 +150,7 @@ async function handleCatalog(req, res) {
       ];
     } else if (id === 'tamil_series_latest') {
       requests = [
+        // 1. Original Tamil Web Series
         fetchTMDB('/discover/tv', {
           sort_by: 'first_air_date.desc',
           'first_air_date.lte': today,
@@ -152,10 +159,11 @@ async function handleCatalog(req, res) {
           without_genres: '16',
           page: page.toString()
         }),
+        // 2. Dubbed Series streaming in India sorted by newest release
         fetchTMDB('/discover/tv', {
-          sort_by: 'popularity.desc',
+          sort_by: 'first_air_date.desc',
           'first_air_date.lte': today,
-          'vote_count.gte': '15',
+          'vote_count.gte': '10',
           with_original_language: 'en|hi|te|ml|ko',
           with_watch_monetization_types: 'flatrate',
           watch_region: 'IN',
@@ -167,9 +175,11 @@ async function handleCatalog(req, res) {
     } else if (id === 'tamil_anime_movies') {
       requests = [
         fetchTMDB('/discover/movie', {
-          sort_by: 'popularity.desc',
-          'primary_release_date.lte': today,
-          'vote_count.gte': '10',
+          sort_by: 'release_date.desc',
+          'release_date.lte': today,
+          with_release_type: '4',
+          region: 'IN',
+          'vote_count.gte': '5',
           with_genres: '16',
           with_original_language: 'ja|ta',
           watch_region: 'IN',
@@ -180,9 +190,9 @@ async function handleCatalog(req, res) {
     } else if (id === 'tamil_anime_series') {
       requests = [
         fetchTMDB('/discover/tv', {
-          sort_by: 'popularity.desc',
+          sort_by: 'first_air_date.desc',
           'first_air_date.lte': today,
-          'vote_count.gte': '10',
+          'vote_count.gte': '5',
           with_genres: '16',
           with_original_language: 'ja|ta',
           watch_region: 'IN',
