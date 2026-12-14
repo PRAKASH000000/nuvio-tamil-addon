@@ -10,14 +10,14 @@ const IMG_BASE = 'https://image.' + 'tmdb.org/t/p';
 
 const manifest = {
   id: 'org.nuvio.tamil.updates',
-  version: '1.5.0',
+  version: '1.6.0',
   name: 'Tamil & Dubbed Hub',
-  description: 'OTT-first Tamil & Tamil-dubbed Movies, Series, Anime Movies, and Anime Series via TMDB.',
+  description: 'All Tamil-available Movies, Series, Anime Movies, and Anime Series sorted by release date.',
   resources: ['catalog', 'meta'],
   types: ['movie', 'series'],
   idPrefixes: ['tmdb:', 'tt'],
   catalogs: [
-    { type: 'movie', id: 'tamil_movies_latest', name: 'Tamil & Dubbed Movies (OTT)', extra: [{ name: 'skip', isRequired: false }] },
+    { type: 'movie', id: 'tamil_movies_latest', name: 'Tamil & Dubbed Movies', extra: [{ name: 'skip', isRequired: false }] },
     { type: 'series', id: 'tamil_series_latest', name: 'Tamil & Dubbed Series', extra: [{ name: 'skip', isRequired: false }] },
     { type: 'movie', id: 'tamil_anime_movies', name: 'Tamil Anime Movies', extra: [{ name: 'skip', isRequired: false }] },
     { type: 'series', id: 'tamil_anime_series', name: 'Tamil Anime Series', extra: [{ name: 'skip', isRequired: false }] }
@@ -36,7 +36,7 @@ async function fetchTMDB(endpoint, params = {}) {
   return res.json();
 }
 
-// Checks if a non-Tamil title has Tamil translation/localization on TMDB
+// Verifies Tamil availability (original Tamil OR Tamil translation on TMDB)
 async function enrichAndFilterTamil(item, type, requireTamilTranslation = false) {
   const mediaType = type === 'series' ? 'tv' : 'movie';
   try {
@@ -57,6 +57,8 @@ async function enrichAndFilterTamil(item, type, requireTamilTranslation = false)
       ? `${baseTitle} (${localTitle})`
       : baseTitle;
 
+    const fullDate = item.release_date || item.first_air_date || '0000-00-00';
+
     return {
       id: details.external_ids?.imdb_id || `tmdb:${item.id}`,
       type,
@@ -64,8 +66,9 @@ async function enrichAndFilterTamil(item, type, requireTamilTranslation = false)
       poster: item.poster_path ? `${IMG_BASE}/w500${item.poster_path}` : null,
       background: item.backdrop_path ? `${IMG_BASE}/original${item.backdrop_path}` : null,
       description: taTrans?.data?.overview || item.overview || '',
-      releaseInfo: (item.release_date || item.first_air_date || '').slice(0, 4),
-      imdbRating: item.vote_average ? item.vote_average.toFixed(1) : undefined
+      releaseInfo: fullDate.slice(0, 4),
+      imdbRating: item.vote_average ? item.vote_average.toFixed(1) : undefined,
+      _sortDate: fullDate
     };
   } catch (_) {
     return null;
@@ -77,15 +80,14 @@ app.get('/ping', (req, res) => res.send('OK'));
 app.get('/test', async (req, res) => {
   try {
     if (!TMDB_API_KEY) return res.status(400).json({ ok: false, error: 'TMDB_API_KEY is missing' });
-    const data = await fetchTMDB('/discover/movie', { with_original_language: 'ta', with_release_type: '4', page: '1' });
+    const data = await fetchTMDB('/discover/movie', { with_original_language: 'ta', page: '1' });
     res.json({ ok: true, count: (data.results || []).length, sample: data.results?.[0]?.title });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   }
 });
 
-app.get('/manifest.json', (req, res) => res.json(manifest));
-async function handleCatalog(req, res) {
+app.get('/manifest.json', (req, res) => res.json(async function handleCatalog(req, res) {
   try {
     const { type, id, extra } = req.params;
     const skip = extra && extra.startsWith('skip=') ? parseInt(extra.replace('skip=', ''), 10) || 0 : 0;
@@ -96,27 +98,27 @@ async function handleCatalog(req, res) {
     let dubPromise = Promise.resolve({ results: [] });
 
     if (id === 'tamil_movies_latest') {
+      // All Original Tamil Movies (Theater + OTT) sorted by release date
       origPromise = fetchTMDB('/discover/movie', {
-        sort_by: 'release_date.desc',
-        'release_date.lte': today,
-        with_release_type: '4',
-        'vote_count.gte': '2',
+        sort_by: 'primary_release_date.desc',
+        'primary_release_date.lte': today,
+        'vote_count.gte': '1',
         with_original_language: 'ta',
         without_genres: '16',
         page: page.toString()
       });
+      // All Tamil-Dubbed Movies (Theater + OTT) sorted by release date
       dubPromise = fetchTMDB('/discover/movie', {
-        sort_by: 'release_date.desc',
-        'release_date.lte': today,
-        with_release_type: '4',
-        'vote_count.gte': '15',
+        sort_by: 'primary_release_date.desc',
+        'primary_release_date.lte': today,
+        'vote_count.gte': '5',
         with_original_language: 'en|hi|te|ml|kn|ko',
-        with_watch_monetization_types: 'flatrate',
-        watch_region: 'IN',
+        language: 'ta-IN',
         without_genres: '16',
         page: page.toString()
       });
     } else if (id === 'tamil_series_latest') {
+      // All Original Tamil Series sorted by release date
       origPromise = fetchTMDB('/discover/tv', {
         sort_by: 'first_air_date.desc',
         'first_air_date.lte': today,
@@ -125,54 +127,52 @@ async function handleCatalog(req, res) {
         without_genres: '16',
         page: page.toString()
       });
+      // All Tamil-Dubbed Series sorted by release date
       dubPromise = fetchTMDB('/discover/tv', {
         sort_by: 'first_air_date.desc',
         'first_air_date.lte': today,
-        'vote_count.gte': '10',
+        'vote_count.gte': '5',
         with_original_language: 'en|hi|te|ml|kn|ko',
-        with_watch_monetization_types: 'flatrate',
-        watch_region: 'IN',
+        language: 'ta-IN',
         without_genres: '16',
         page: page.toString()
       });
     } else if (id === 'tamil_anime_movies') {
+      // Original Tamil Animated Movies
       origPromise = fetchTMDB('/discover/movie', {
-        sort_by: 'release_date.desc',
-        'release_date.lte': today,
-        with_release_type: '4',
-        'vote_count.gte': '5',
+        sort_by: 'primary_release_date.desc',
+        'primary_release_date.lte': today,
         with_genres: '16',
         with_original_language: 'ta',
         page: page.toString()
       });
+      // Tamil-Dubbed Anime Movies
       dubPromise = fetchTMDB('/discover/movie', {
-        sort_by: 'release_date.desc',
-        'release_date.lte': today,
-        with_release_type: '4',
-        'vote_count.gte': '10',
+        sort_by: 'primary_release_date.desc',
+        'primary_release_date.lte': today,
+        'vote_count.gte': '5',
         with_genres: '16',
-        with_original_language: 'ja|en',
-        with_watch_monetization_types: 'flatrate',
-        watch_region: 'IN',
+        with_original_language: 'ja|en|ko|zh',
+        language: 'ta-IN',
         page: page.toString()
       });
     } else if (id === 'tamil_anime_series') {
+      // Original Tamil Animated Series
       origPromise = fetchTMDB('/discover/tv', {
         sort_by: 'first_air_date.desc',
         'first_air_date.lte': today,
-        'vote_count.gte': '2',
         with_genres: '16',
         with_original_language: 'ta',
         page: page.toString()
       });
+      // Tamil-Dubbed Anime Series
       dubPromise = fetchTMDB('/discover/tv', {
         sort_by: 'first_air_date.desc',
         'first_air_date.lte': today,
-        'vote_count.gte': '10',
+        'vote_count.gte': '5',
         with_genres: '16',
-        with_original_language: 'ja|en',
-        with_watch_monetization_types: 'flatrate',
-        watch_region: 'IN',
+        with_original_language: 'ja|en|ko|zh',
+        language: 'ta-IN',
         page: page.toString()
       });
     } else {
@@ -182,28 +182,26 @@ async function handleCatalog(req, res) {
     const [origData, dubData] = await Promise.all([origPromise, dubPromise]);
 
     const [origMetas, dubMetas] = await Promise.all([
-      Promise.all((origData.results || []).slice(0, 12).map((item) => enrichAndFilterTamil(item, type, false))),
+      Promise.all((origData.results || []).slice(0, 15).map((item) => enrichAndFilterTamil(item, type, false))),
       Promise.all((dubData.results || []).slice(0, 20).map((item) => enrichAndFilterTamil(item, type, true)))
     ]);
 
-    const cleanOrig = origMetas.filter(Boolean);
-    const cleanDub = dubMetas.filter(Boolean);
-
-    // Interleave Dubbed + Original Tamil so both appear right at the front
     const seen = new Set();
     const combined = [];
-    const maxLen = Math.max(cleanOrig.length, cleanDub.length);
-    for (let i = 0; i < maxLen; i++) {
-      for (const list of [cleanDub, cleanOrig]) {
-        const m = list[i];
-        if (m && !seen.has(m.id)) {
-          seen.add(m.id);
-          combined.push(m);
-        }
+    for (const m of [...origMetas, ...dubMetas]) {
+      if (m && !seen.has(m.id)) {
+        seen.add(m.id);
+        combined.push(m);
       }
     }
 
-    res.json({ metas: combined });
+    // Sort strictly by newest release date first
+    combined.sort((a, b) => (b._sortDate || '').localeCompare(a._sortDate || ''));
+
+    // Strip internal sort field before sending to Nuvio
+    const metas = combined.map(({ _sortDate, ...rest }) => rest);
+
+    res.json({ metas });
   } catch (err) {
     console.error('Catalog error:', err.message);
     res.status(500).json({ metas: [] });
