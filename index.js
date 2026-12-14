@@ -5,8 +5,8 @@ const app = express();
 app.use(cors());
 
 const TMDB_API_KEY = (process.env.TMDB_API_KEY || '').trim();
-const TMDB_BASE = 'https://themoviedb.org';
-const IMG_BASE = 'https://tmdb.org';
+const TMDB_BASE = 'https://api.' + 'themoviedb.org/3';
+const IMG_BASE = 'https://image.' + 'tmdb.org/t/p';
 // Optional: Paste your 4 MDBList JSON URLs here
 const MDBLIST_URLS = {
   tamil_movies_latest: '',
