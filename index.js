@@ -10,7 +10,7 @@ const IMG_BASE = 'https://image.' + 'tmdb.org/t/p';
 
 const manifest = {
   id: 'org.nuvio.tamil.updates',
-  version: '1.6.0',
+  version: '1.6.1',
   name: 'Tamil & Dubbed Hub',
   description: 'All Tamil-available Movies, Series, Anime Movies, and Anime Series sorted by release date.',
   resources: ['catalog', 'meta'],
@@ -36,7 +36,6 @@ async function fetchTMDB(endpoint, params = {}) {
   return res.json();
 }
 
-// Verifies Tamil availability (original Tamil OR Tamil translation on TMDB)
 async function enrichAndFilterTamil(item, type, requireTamilTranslation = false) {
   const mediaType = type === 'series' ? 'tv' : 'movie';
   try {
@@ -87,7 +86,8 @@ app.get('/test', async (req, res) => {
   }
 });
 
-app.get('/manifest.json', (req, res) => res.json(async function handleCatalog(req, res) {
+app.get('/manifest.json', (req, res) => res.json(manifest));
+async function handleCatalog(req, res) {
   try {
     const { type, id, extra } = req.params;
     const skip = extra && extra.startsWith('skip=') ? parseInt(extra.replace('skip=', ''), 10) || 0 : 0;
@@ -98,7 +98,6 @@ app.get('/manifest.json', (req, res) => res.json(async function handleCatalog(re
     let dubPromise = Promise.resolve({ results: [] });
 
     if (id === 'tamil_movies_latest') {
-      // All Original Tamil Movies (Theater + OTT) sorted by release date
       origPromise = fetchTMDB('/discover/movie', {
         sort_by: 'primary_release_date.desc',
         'primary_release_date.lte': today,
@@ -107,7 +106,6 @@ app.get('/manifest.json', (req, res) => res.json(async function handleCatalog(re
         without_genres: '16',
         page: page.toString()
       });
-      // All Tamil-Dubbed Movies (Theater + OTT) sorted by release date
       dubPromise = fetchTMDB('/discover/movie', {
         sort_by: 'primary_release_date.desc',
         'primary_release_date.lte': today,
@@ -118,7 +116,6 @@ app.get('/manifest.json', (req, res) => res.json(async function handleCatalog(re
         page: page.toString()
       });
     } else if (id === 'tamil_series_latest') {
-      // All Original Tamil Series sorted by release date
       origPromise = fetchTMDB('/discover/tv', {
         sort_by: 'first_air_date.desc',
         'first_air_date.lte': today,
@@ -127,7 +124,6 @@ app.get('/manifest.json', (req, res) => res.json(async function handleCatalog(re
         without_genres: '16',
         page: page.toString()
       });
-      // All Tamil-Dubbed Series sorted by release date
       dubPromise = fetchTMDB('/discover/tv', {
         sort_by: 'first_air_date.desc',
         'first_air_date.lte': today,
@@ -138,7 +134,6 @@ app.get('/manifest.json', (req, res) => res.json(async function handleCatalog(re
         page: page.toString()
       });
     } else if (id === 'tamil_anime_movies') {
-      // Original Tamil Animated Movies
       origPromise = fetchTMDB('/discover/movie', {
         sort_by: 'primary_release_date.desc',
         'primary_release_date.lte': today,
@@ -146,7 +141,6 @@ app.get('/manifest.json', (req, res) => res.json(async function handleCatalog(re
         with_original_language: 'ta',
         page: page.toString()
       });
-      // Tamil-Dubbed Anime Movies
       dubPromise = fetchTMDB('/discover/movie', {
         sort_by: 'primary_release_date.desc',
         'primary_release_date.lte': today,
@@ -157,7 +151,6 @@ app.get('/manifest.json', (req, res) => res.json(async function handleCatalog(re
         page: page.toString()
       });
     } else if (id === 'tamil_anime_series') {
-      // Original Tamil Animated Series
       origPromise = fetchTMDB('/discover/tv', {
         sort_by: 'first_air_date.desc',
         'first_air_date.lte': today,
@@ -165,7 +158,6 @@ app.get('/manifest.json', (req, res) => res.json(async function handleCatalog(re
         with_original_language: 'ta',
         page: page.toString()
       });
-      // Tamil-Dubbed Anime Series
       dubPromise = fetchTMDB('/discover/tv', {
         sort_by: 'first_air_date.desc',
         'first_air_date.lte': today,
@@ -195,10 +187,7 @@ app.get('/manifest.json', (req, res) => res.json(async function handleCatalog(re
       }
     }
 
-    // Sort strictly by newest release date first
     combined.sort((a, b) => (b._sortDate || '').localeCompare(a._sortDate || ''));
-
-    // Strip internal sort field before sending to Nuvio
     const metas = combined.map(({ _sortDate, ...rest }) => rest);
 
     res.json({ metas });
