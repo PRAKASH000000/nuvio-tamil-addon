@@ -8,19 +8,11 @@ const TMDB_API_KEY = (process.env.TMDB_API_KEY || '').trim();
 const TMDB_BASE = 'https://api.' + 'themoviedb.org/3';
 const IMG_BASE = 'https://image.' + 'tmdb.org/t/p';
 
-// Optional: Paste your 4 MDBList JSON URLs here if you created them
-const MDBLIST_URLS = {
-  tamil_movies_latest: '',
-  tamil_series_latest: '',
-  tamil_anime_movies: '',
-  tamil_anime_series: ''
-};
-
 const manifest = {
   id: 'org.nuvio.tamil.updates',
-  version: '1.4.0',
+  version: '1.5.0',
   name: 'Tamil & Dubbed Hub',
-  description: 'OTT-first Tamil & Tamil-dubbed Movies, Series, Anime Movies, and Anime Series.',
+  description: 'OTT-first Tamil & Tamil-dubbed Movies, Series, Anime Movies, and Anime Series via TMDB.',
   resources: ['catalog', 'meta'],
   types: ['movie', 'series'],
   idPrefixes: ['tmdb:', 'tt'],
@@ -44,58 +36,40 @@ async function fetchTMDB(endpoint, params = {}) {
   return res.json();
 }
 
-async function fetchMDBList(url, type) {
-  if (!url || !url.startsWith('http')) return [];
-  try {
-    const res = await fetch(url);
-    if (!res.ok) return [];
-    const items = await res.json();
-    const mediaType = type === 'series' ? 'tv' : 'movie';
-
-    const detailed = await Promise.all(
-      items.slice(0, 20).map(async (item) => {
-        if (!item.tmdb_id) return null;
-        try {
-          const tmdb = await fetchTMDB(`/${mediaType}/${item.tmdb_id}`);
-          return {
-            id: item.imdb_id || `tmdb:${item.tmdb_id}`,
-            type,
-            name: item.title || tmdb.title || tmdb.name,
-            poster: tmdb.poster_path ? `${IMG_BASE}/w500${tmdb.poster_path}` : null,
-            background: tmdb.backdrop_path ? `${IMG_BASE}/original${tmdb.backdrop_path}` : null,
-            description: tmdb.overview || '',
-            releaseInfo: String(item.release_year || '').slice(0, 4),
-            imdbRating: tmdb.vote_average ? tmdb.vote_average.toFixed(1) : undefined
-          };
-        } catch (_) {
-          return null;
-        }
-      })
-    );
-    return detailed.filter(Boolean);
-  } catch (_) {
-    return [];
-  }
-}
-
-async function toMetaPreview(item, type) {
+// Checks if a non-Tamil title has Tamil translation/localization on TMDB
+async function enrichAndFilterTamil(item, type, requireTamilTranslation = false) {
   const mediaType = type === 'series' ? 'tv' : 'movie';
-  let imdbId = null;
   try {
-    const ext = await fetchTMDB(`/${mediaType}/${item.id}/external_ids`);
-    imdbId = ext.imdb_id || null;
-  } catch (_) {}
+    const details = await fetchTMDB(`/${mediaType}/${item.id}`, {
+      append_to_response: 'translations,external_ids'
+    });
 
-  return {
-    id: imdbId || `tmdb:${item.id}`,
-    type,
-    name: item.title || item.name,
-    poster: item.poster_path ? `${IMG_BASE}/w500${item.poster_path}` : null,
-    background: item.backdrop_path ? `${IMG_BASE}/original${item.backdrop_path}` : null,
-    description: item.overview || '',
-    releaseInfo: (item.release_date || item.first_air_date || '').slice(0, 4),
-    imdbRating: item.vote_average ? item.vote_average.toFixed(1) : undefined
-  };
+    if (requireTamilTranslation && details.original_language !== 'ta') {
+      const translations = details.translations?.translations || [];
+      const hasTamil = translations.some((t) => t.iso_639_1 === 'ta');
+      if (!hasTamil) return null;
+    }
+
+    const taTrans = (details.translations?.translations || []).find((t) => t.iso_639_1 === 'ta');
+    const localTitle = taTrans?.data?.title || taTrans?.data?.name;
+    const baseTitle = item.title || item.name;
+    const displayName = (localTitle && localTitle !== baseTitle && details.original_language !== 'ta')
+      ? `${baseTitle} (${localTitle})`
+      : baseTitle;
+
+    return {
+      id: details.external_ids?.imdb_id || `tmdb:${item.id}`,
+      type,
+      name: displayName,
+      poster: item.poster_path ? `${IMG_BASE}/w500${item.poster_path}` : null,
+      background: item.backdrop_path ? `${IMG_BASE}/original${item.backdrop_path}` : null,
+      description: taTrans?.data?.overview || item.overview || '',
+      releaseInfo: (item.release_date || item.first_air_date || '').slice(0, 4),
+      imdbRating: item.vote_average ? item.vote_average.toFixed(1) : undefined
+    };
+  } catch (_) {
+    return null;
+  }
 }
 
 app.get('/ping', (req, res) => res.send('OK'));
@@ -118,113 +92,114 @@ async function handleCatalog(req, res) {
     const page = Math.floor(skip / 20) + 1;
     const today = new Date().toISOString().split('T')[0];
 
-    let requests = [];
+    let origPromise = Promise.resolve({ results: [] });
+    let dubPromise = Promise.resolve({ results: [] });
 
     if (id === 'tamil_movies_latest') {
-      requests = [
-        // 1. Original Tamil Digital/OTT Releases (Type 4 = Digital)
-        fetchTMDB('/discover/movie', {
-          sort_by: 'release_date.desc',
-          'release_date.lte': today,
-          with_release_type: '4',
-          region: 'IN',
-          'vote_count.gte': '2',
-          with_original_language: 'ta',
-          without_genres: '16',
-          page: page.toString()
-        }),
-        // 2. Dubbed Movies on OTT in India sorted by newest Digital Release Date
-        fetchTMDB('/discover/movie', {
-          sort_by: 'release_date.desc',
-          'release_date.lte': today,
-          with_release_type: '4',
-          region: 'IN',
-          'vote_count.gte': '15',
-          with_original_language: 'en|hi|te|ml|kn|ko',
-          with_watch_monetization_types: 'flatrate',
-          watch_region: 'IN',
-          language: 'ta-IN',
-          without_genres: '16',
-          page: page.toString()
-        })
-      ];
+      origPromise = fetchTMDB('/discover/movie', {
+        sort_by: 'release_date.desc',
+        'release_date.lte': today,
+        with_release_type: '4',
+        'vote_count.gte': '2',
+        with_original_language: 'ta',
+        without_genres: '16',
+        page: page.toString()
+      });
+      dubPromise = fetchTMDB('/discover/movie', {
+        sort_by: 'release_date.desc',
+        'release_date.lte': today,
+        with_release_type: '4',
+        'vote_count.gte': '15',
+        with_original_language: 'en|hi|te|ml|kn|ko',
+        with_watch_monetization_types: 'flatrate',
+        watch_region: 'IN',
+        without_genres: '16',
+        page: page.toString()
+      });
     } else if (id === 'tamil_series_latest') {
-      requests = [
-        // 1. Original Tamil Web Series
-        fetchTMDB('/discover/tv', {
-          sort_by: 'first_air_date.desc',
-          'first_air_date.lte': today,
-          'vote_count.gte': '1',
-          with_original_language: 'ta',
-          without_genres: '16',
-          page: page.toString()
-        }),
-        // 2. Dubbed Series streaming in India sorted by newest release
-        fetchTMDB('/discover/tv', {
-          sort_by: 'first_air_date.desc',
-          'first_air_date.lte': today,
-          'vote_count.gte': '10',
-          with_original_language: 'en|hi|te|ml|ko',
-          with_watch_monetization_types: 'flatrate',
-          watch_region: 'IN',
-          language: 'ta-IN',
-          without_genres: '16',
-          page: page.toString()
-        })
-      ];
+      origPromise = fetchTMDB('/discover/tv', {
+        sort_by: 'first_air_date.desc',
+        'first_air_date.lte': today,
+        'vote_count.gte': '1',
+        with_original_language: 'ta',
+        without_genres: '16',
+        page: page.toString()
+      });
+      dubPromise = fetchTMDB('/discover/tv', {
+        sort_by: 'first_air_date.desc',
+        'first_air_date.lte': today,
+        'vote_count.gte': '10',
+        with_original_language: 'en|hi|te|ml|kn|ko',
+        with_watch_monetization_types: 'flatrate',
+        watch_region: 'IN',
+        without_genres: '16',
+        page: page.toString()
+      });
     } else if (id === 'tamil_anime_movies') {
-      requests = [
-        fetchTMDB('/discover/movie', {
-          sort_by: 'release_date.desc',
-          'release_date.lte': today,
-          with_release_type: '4',
-          region: 'IN',
-          'vote_count.gte': '5',
-          with_genres: '16',
-          with_original_language: 'ja|ta',
-          watch_region: 'IN',
-          language: 'ta-IN',
-          page: page.toString()
-        })
-      ];
+      origPromise = fetchTMDB('/discover/movie', {
+        sort_by: 'release_date.desc',
+        'release_date.lte': today,
+        with_release_type: '4',
+        'vote_count.gte': '5',
+        with_genres: '16',
+        with_original_language: 'ta',
+        page: page.toString()
+      });
+      dubPromise = fetchTMDB('/discover/movie', {
+        sort_by: 'release_date.desc',
+        'release_date.lte': today,
+        with_release_type: '4',
+        'vote_count.gte': '10',
+        with_genres: '16',
+        with_original_language: 'ja|en',
+        with_watch_monetization_types: 'flatrate',
+        watch_region: 'IN',
+        page: page.toString()
+      });
     } else if (id === 'tamil_anime_series') {
-      requests = [
-        fetchTMDB('/discover/tv', {
-          sort_by: 'first_air_date.desc',
-          'first_air_date.lte': today,
-          'vote_count.gte': '5',
-          with_genres: '16',
-          with_original_language: 'ja|ta',
-          watch_region: 'IN',
-          language: 'ta-IN',
-          page: page.toString()
-        })
-      ];
+      origPromise = fetchTMDB('/discover/tv', {
+        sort_by: 'first_air_date.desc',
+        'first_air_date.lte': today,
+        'vote_count.gte': '2',
+        with_genres: '16',
+        with_original_language: 'ta',
+        page: page.toString()
+      });
+      dubPromise = fetchTMDB('/discover/tv', {
+        sort_by: 'first_air_date.desc',
+        'first_air_date.lte': today,
+        'vote_count.gte': '10',
+        with_genres: '16',
+        with_original_language: 'ja|en',
+        with_watch_monetization_types: 'flatrate',
+        watch_region: 'IN',
+        page: page.toString()
+      });
     } else {
       return res.json({ metas: [] });
     }
 
-    const [tmdbResponses, dubbedMdbMetas] = await Promise.all([
-      Promise.all(requests),
-      page === 1 ? fetchMDBList(MDBLIST_URLS[id], type) : Promise.resolve([])
+    const [origData, dubData] = await Promise.all([origPromise, dubPromise]);
+
+    const [origMetas, dubMetas] = await Promise.all([
+      Promise.all((origData.results || []).slice(0, 12).map((item) => enrichAndFilterTamil(item, type, false))),
+      Promise.all((dubData.results || []).slice(0, 20).map((item) => enrichAndFilterTamil(item, type, true)))
     ]);
 
-    const rawItems = [];
-    const maxLen = Math.max(...tmdbResponses.map((r) => (r.results || []).length));
-    for (let i = 0; i < maxLen; i++) {
-      for (const r of tmdbResponses) {
-        if (r.results && r.results[i]) rawItems.push(r.results[i]);
-      }
-    }
+    const cleanOrig = origMetas.filter(Boolean);
+    const cleanDub = dubMetas.filter(Boolean);
 
-    const tmdbMetas = await Promise.all(rawItems.map((item) => toMetaPreview(item, type)));
-
+    // Interleave Dubbed + Original Tamil so both appear right at the front
     const seen = new Set();
     const combined = [];
-    for (const m of [...dubbedMdbMetas, ...tmdbMetas]) {
-      if (!seen.has(m.id)) {
-        seen.add(m.id);
-        combined.push(m);
+    const maxLen = Math.max(cleanOrig.length, cleanDub.length);
+    for (let i = 0; i < maxLen; i++) {
+      for (const list of [cleanDub, cleanOrig]) {
+        const m = list[i];
+        if (m && !seen.has(m.id)) {
+          seen.add(m.id);
+          combined.push(m);
+        }
       }
     }
 
