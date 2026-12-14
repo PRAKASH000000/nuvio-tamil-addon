@@ -4,23 +4,31 @@ const cors = require('cors');
 const app = express();
 app.use(cors());
 
-const TMDB_API_KEY = process.env.TMDB_API_KEY;
+const TMDB_API_KEY = (process.env.TMDB_API_KEY || '').trim();
 const TMDB_BASE = 'https://themoviedb.org';
 const IMG_BASE = 'https://tmdb.org';
 
+// Optional: Paste your 4 MDBList JSON URLs here
+const MDBLIST_URLS = {
+  tamil_movies_latest: '',
+  tamil_series_latest: '',
+  tamil_anime_movies: '',
+  tamil_anime_series: ''
+};
+
 const manifest = {
   id: 'org.nuvio.tamil.updates',
-  version: '1.0.1',
+  version: '1.2.0',
   name: 'Tamil & Dubbed Hub',
-  description: 'Separate rows for Tamil Movies, Series, Anime Movies, and Anime Series.',
+  description: 'Original Tamil & Tamil-dubbed Movies, Series, Anime Movies, and Anime Series.',
   resources: ['catalog', 'meta'],
   types: ['movie', 'series'],
   idPrefixes: ['tmdb:', 'tt'],
   catalogs: [
-    { type: 'movie', id: 'tamil_movies_latest', name: 'Tamil Movies', extra: [{ name: 'skip' }] },
-    { type: 'series', id: 'tamil_series_latest', name: 'Tamil Series', extra: [{ name: 'skip' }] },
-    { type: 'movie', id: 'tamil_anime_movies', name: 'Tamil Anime Movies', extra: [{ name: 'skip' }] },
-    { type: 'series', id: 'tamil_anime_series', name: 'Tamil Anime Series', extra: [{ name: 'skip' }] }
+    { type: 'movie', id: 'tamil_movies_latest', name: 'Tamil & Dubbed Movies', extra: [{ name: 'skip', isRequired: false }] },
+    { type: 'series', id: 'tamil_series_latest', name: 'Tamil & Dubbed Series', extra: [{ name: 'skip', isRequired: false }] },
+    { type: 'movie', id: 'tamil_anime_movies', name: 'Tamil Anime Movies', extra: [{ name: 'skip', isRequired: false }] },
+    { type: 'series', id: 'tamil_anime_series', name: 'Tamil Anime Series', extra: [{ name: 'skip', isRequired: false }] }
   ]
 };
 
@@ -29,8 +37,45 @@ async function fetchTMDB(endpoint, params = {}) {
   url.searchParams.set('api_key', TMDB_API_KEY);
   Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
   const res = await fetch(url.toString());
-  if (!res.ok) throw new Error(`TMDB Error: ${res.status}`);
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`TMDB ${res.status}: ${text}`);
+  }
   return res.json();
+}
+
+async function fetchMDBList(url, type) {
+  if (!url || !url.startsWith('http')) return [];
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return [];
+    const items = await res.json();
+    const mediaType = type === 'series' ? 'tv' : 'movie';
+
+    const detailed = await Promise.all(
+      items.slice(0, 20).map(async (item) => {
+        if (!item.tmdb_id) return null;
+        try {
+          const tmdb = await fetchTMDB(`/${mediaType}/${item.tmdb_id}`);
+          return {
+            id: item.imdb_id || `tmdb:${item.tmdb_id}`,
+            type,
+            name: item.title || tmdb.title || tmdb.name,
+            poster: tmdb.poster_path ? `${IMG_BASE}/w500${tmdb.poster_path}` : null,
+            background: tmdb.backdrop_path ? `${IMG_BASE}/original${tmdb.backdrop_path}` : null,
+            description: tmdb.overview || '',
+            releaseInfo: String(item.release_year || '').slice(0, 4),
+            imdbRating: tmdb.vote_average ? tmdb.vote_average.toFixed(1) : undefined
+          };
+        } catch (_) {
+          return null;
+        }
+      })
+    );
+    return detailed.filter(Boolean);
+  } catch (_) {
+    return [];
+  }
 }
 
 async function toMetaPreview(item, type) {
@@ -53,44 +98,72 @@ async function toMetaPreview(item, type) {
   };
 }
 
-// Health check route for UptimeRobot / Cron-job
 app.get('/ping', (req, res) => res.send('OK'));
+
+// Diagnostic route to check if TMDB API key works
+app.get('/test', async (req, res) => {
+  try {
+    if (!TMDB_API_KEY) return res.status(400).json({ ok: false, error: 'TMDB_API_KEY is missing in Render Environment Variables' });
+    const data = await fetchTMDB('/discover/movie', { with_original_language: 'ta', page: '1' });
+    res.json({ ok: true, count: (data.results || []).length, sample: data.results?.[0]?.title });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
 
 app.get('/manifest.json', (req, res) => res.json(manifest));
 
-app.get('/catalog/:type/:id/:extra?.json', async (req, res) => {
+async function handleCatalog(req, res) {
   try {
     const { type, id, extra } = req.params;
     const skip = extra && extra.startsWith('skip=') ? parseInt(extra.replace('skip=', ''), 10) || 0 : 0;
     const page = Math.floor(skip / 20) + 1;
+    const today = new Date().toISOString().split('T')[0];
 
     let endpoint = '/discover/movie';
     let queryParams = { 'vote_count.gte': '1', page: page.toString() };
 
     if (id === 'tamil_movies_latest') {
       endpoint = '/discover/movie';
-      queryParams = { ...queryParams, sort_by: 'primary_release_date.desc', with_original_language: 'ta', without_genres: '16' };
+      queryParams = { ...queryParams, sort_by: 'primary_release_date.desc', 'primary_release_date.lte': today, with_original_language: 'ta', without_genres: '16' };
     } else if (id === 'tamil_series_latest') {
       endpoint = '/discover/tv';
-      queryParams = { ...queryParams, sort_by: 'first_air_date.desc', with_original_language: 'ta', without_genres: '16' };
+      queryParams = { ...queryParams, sort_by: 'first_air_date.desc', 'first_air_date.lte': today, with_original_language: 'ta', without_genres: '16' };
     } else if (id === 'tamil_anime_movies') {
       endpoint = '/discover/movie';
-      queryParams = { ...queryParams, sort_by: 'primary_release_date.desc', with_genres: '16', with_original_language: 'ja|ta' };
+      queryParams = { ...queryParams, sort_by: 'primary_release_date.desc', 'primary_release_date.lte': today, with_genres: '16', with_original_language: 'ja|ta' };
     } else if (id === 'tamil_anime_series') {
       endpoint = '/discover/tv';
-      queryParams = { ...queryParams, sort_by: 'first_air_date.desc', with_genres: '16', with_original_language: 'ja|ta' };
+      queryParams = { ...queryParams, sort_by: 'first_air_date.desc', 'first_air_date.lte': today, with_genres: '16', with_original_language: 'ja|ta' };
     } else {
       return res.json({ metas: [] });
     }
 
-    const data = await fetchTMDB(endpoint, queryParams);
-    const metas = await Promise.all((data.results || []).map((item) => toMetaPreview(item, type)));
-    res.json({ metas });
+    const [tmdbData, dubbedMetas] = await Promise.all([
+      fetchTMDB(endpoint, queryParams),
+      page === 1 ? fetchMDBList(MDBLIST_URLS[id], type) : Promise.resolve([])
+    ]);
+
+    const tmdbMetas = await Promise.all((tmdbData.results || []).map((item) => toMetaPreview(item, type)));
+
+    const seen = new Set();
+    const combined = [];
+    for (const m of [...dubbedMetas, ...tmdbMetas]) {
+      if (!seen.has(m.id)) {
+        seen.add(m.id);
+        combined.push(m);
+      }
+    }
+
+    res.json({ metas: combined });
   } catch (err) {
     console.error('Catalog error:', err.message);
     res.status(500).json({ metas: [] });
   }
-});
+}
+
+app.get('/catalog/:type/:id.json', handleCatalog);
+app.get('/catalog/:type/:id/:extra.json', handleCatalog);
 
 app.get('/meta/:type/:id.json', async (req, res) => {
   try {
