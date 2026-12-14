@@ -7,7 +7,8 @@ app.use(cors());
 const TMDB_API_KEY = (process.env.TMDB_API_KEY || '').trim();
 const TMDB_BASE = 'https://api.' + 'themoviedb.org/3';
 const IMG_BASE = 'https://image.' + 'tmdb.org/t/p';
-// Optional: Paste your 4 MDBList JSON URLs here
+
+// Optional: Paste your 4 MDBList JSON URLs here if you created them
 const MDBLIST_URLS = {
   tamil_movies_latest: '',
   tamil_series_latest: '',
@@ -17,7 +18,7 @@ const MDBLIST_URLS = {
 
 const manifest = {
   id: 'org.nuvio.tamil.updates',
-  version: '1.2.0',
+  version: '1.3.0',
   name: 'Tamil & Dubbed Hub',
   description: 'Original Tamil & Tamil-dubbed Movies, Series, Anime Movies, and Anime Series.',
   resources: ['catalog', 'meta'],
@@ -99,10 +100,9 @@ async function toMetaPreview(item, type) {
 
 app.get('/ping', (req, res) => res.send('OK'));
 
-// Diagnostic route to check if TMDB API key works
 app.get('/test', async (req, res) => {
   try {
-    if (!TMDB_API_KEY) return res.status(400).json({ ok: false, error: 'TMDB_API_KEY is missing in Render Environment Variables' });
+    if (!TMDB_API_KEY) return res.status(400).json({ ok: false, error: 'TMDB_API_KEY is missing' });
     const data = await fetchTMDB('/discover/movie', { with_original_language: 'ta', page: '1' });
     res.json({ ok: true, count: (data.results || []).length, sample: data.results?.[0]?.title });
   } catch (err) {
@@ -111,7 +111,6 @@ app.get('/test', async (req, res) => {
 });
 
 app.get('/manifest.json', (req, res) => res.json(manifest));
-
 async function handleCatalog(req, res) {
   try {
     const { type, id, extra } = req.params;
@@ -119,35 +118,100 @@ async function handleCatalog(req, res) {
     const page = Math.floor(skip / 20) + 1;
     const today = new Date().toISOString().split('T')[0];
 
-    let endpoint = '/discover/movie';
-    let queryParams = { 'vote_count.gte': '1', page: page.toString() };
+    let requests = [];
 
     if (id === 'tamil_movies_latest') {
-      endpoint = '/discover/movie';
-      queryParams = { ...queryParams, sort_by: 'primary_release_date.desc', 'primary_release_date.lte': today, with_original_language: 'ta', without_genres: '16' };
+      requests = [
+        fetchTMDB('/discover/movie', {
+          sort_by: 'primary_release_date.desc',
+          'primary_release_date.lte': today,
+          'vote_count.gte': '2',
+          with_original_language: 'ta',
+          without_genres: '16',
+          page: page.toString()
+        }),
+        fetchTMDB('/discover/movie', {
+          sort_by: 'popularity.desc',
+          'primary_release_date.lte': today,
+          'vote_count.gte': '20',
+          with_original_language: 'en|hi|te|ml|kn|ko',
+          with_watch_monetization_types: 'flatrate',
+          watch_region: 'IN',
+          language: 'ta-IN',
+          without_genres: '16',
+          page: page.toString()
+        })
+      ];
     } else if (id === 'tamil_series_latest') {
-      endpoint = '/discover/tv';
-      queryParams = { ...queryParams, sort_by: 'first_air_date.desc', 'first_air_date.lte': today, with_original_language: 'ta', without_genres: '16' };
+      requests = [
+        fetchTMDB('/discover/tv', {
+          sort_by: 'first_air_date.desc',
+          'first_air_date.lte': today,
+          'vote_count.gte': '1',
+          with_original_language: 'ta',
+          without_genres: '16',
+          page: page.toString()
+        }),
+        fetchTMDB('/discover/tv', {
+          sort_by: 'popularity.desc',
+          'first_air_date.lte': today,
+          'vote_count.gte': '15',
+          with_original_language: 'en|hi|te|ml|ko',
+          with_watch_monetization_types: 'flatrate',
+          watch_region: 'IN',
+          language: 'ta-IN',
+          without_genres: '16',
+          page: page.toString()
+        })
+      ];
     } else if (id === 'tamil_anime_movies') {
-      endpoint = '/discover/movie';
-      queryParams = { ...queryParams, sort_by: 'primary_release_date.desc', 'primary_release_date.lte': today, with_genres: '16', with_original_language: 'ja|ta' };
+      requests = [
+        fetchTMDB('/discover/movie', {
+          sort_by: 'popularity.desc',
+          'primary_release_date.lte': today,
+          'vote_count.gte': '10',
+          with_genres: '16',
+          with_original_language: 'ja|ta',
+          watch_region: 'IN',
+          language: 'ta-IN',
+          page: page.toString()
+        })
+      ];
     } else if (id === 'tamil_anime_series') {
-      endpoint = '/discover/tv';
-      queryParams = { ...queryParams, sort_by: 'first_air_date.desc', 'first_air_date.lte': today, with_genres: '16', with_original_language: 'ja|ta' };
+      requests = [
+        fetchTMDB('/discover/tv', {
+          sort_by: 'popularity.desc',
+          'first_air_date.lte': today,
+          'vote_count.gte': '10',
+          with_genres: '16',
+          with_original_language: 'ja|ta',
+          watch_region: 'IN',
+          language: 'ta-IN',
+          page: page.toString()
+        })
+      ];
     } else {
       return res.json({ metas: [] });
     }
 
-    const [tmdbData, dubbedMetas] = await Promise.all([
-      fetchTMDB(endpoint, queryParams),
+    const [tmdbResponses, dubbedMdbMetas] = await Promise.all([
+      Promise.all(requests),
       page === 1 ? fetchMDBList(MDBLIST_URLS[id], type) : Promise.resolve([])
     ]);
 
-    const tmdbMetas = await Promise.all((tmdbData.results || []).map((item) => toMetaPreview(item, type)));
+    const rawItems = [];
+    const maxLen = Math.max(...tmdbResponses.map((r) => (r.results || []).length));
+    for (let i = 0; i < maxLen; i++) {
+      for (const r of tmdbResponses) {
+        if (r.results && r.results[i]) rawItems.push(r.results[i]);
+      }
+    }
+
+    const tmdbMetas = await Promise.all(rawItems.map((item) => toMetaPreview(item, type)));
 
     const seen = new Set();
     const combined = [];
-    for (const m of [...dubbedMetas, ...tmdbMetas]) {
+    for (const m of [...dubbedMdbMetas, ...tmdbMetas]) {
       if (!seen.has(m.id)) {
         seen.add(m.id);
         combined.push(m);
